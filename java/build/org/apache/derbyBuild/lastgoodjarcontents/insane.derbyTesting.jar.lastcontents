@@ -972,6 +972,7 @@ org.apache.derbyTesting.unitTests.junit.DerbyVersionTest.class
 org.apache.derbyTesting.unitTests.junit.FormatableBitSetTest.class
 org.apache.derbyTesting.unitTests.junit.InputStreamUtilTest.class
 org.apache.derbyTesting.unitTests.junit.JDBCStatementCacheTest.class
+org.apache.derbyTesting.unitTests.junit.LDAPAuthenticationSchemeImplTest.class
 org.apache.derbyTesting.unitTests.junit.MissingPermissionsTest.class
 org.apache.derbyTesting.unitTests.junit.PathUtilTest.class
 org.apache.derbyTesting.unitTests.junit.ReaderToUTF8StreamTest.class

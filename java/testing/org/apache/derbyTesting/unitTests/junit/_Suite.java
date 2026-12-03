@@ -59,6 +59,7 @@ public class _Suite extends BaseTestCase {
         suite.addTest(DataInputUtilTest.suite());
         suite.addTest(DerbyVersionTest.suite());
         suite.addTest(MissingPermissionsTest.suite());
+        suite.addTest(LDAPAuthenticationSchemeImplTest.suite());
 
         return suite;
     }
