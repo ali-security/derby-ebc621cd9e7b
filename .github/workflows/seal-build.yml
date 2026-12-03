@@ -1,0 +1,318 @@
+# Build and test Apache Derby with Ant, as described in BUILDING.html and
+# java/testing/README.htm. Upstream has no GitHub Actions CI; this workflow
+# reproduces the release build (insane jars, JDK 8, Ant 1.9.5) and runs the
+# JUnit suites of the `junit-all` target, split into parallel legs so each one
+# fits the CI time budget.
+name: seal-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Fully qualified JUnit test class to run alone (empty = full junit-all suite)"
+        required: false
+        default: ""
+
+env:
+  ANT_VERSION: "1.9.5"
+  # Release builds are insane (sane=false); changenumber is the svn revision
+  # of the 10.14.2.0 release, normally read from `svnversion`.
+  DERBY_ANT_PROPS: "-Dsane=false -Dchangenumber=1828579"
+  LANG: en_US.UTF-8
+  LC_ALL: en_US.UTF-8
+
+jobs:
+  build:
+    name: build jars
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          # Zulu 8u152: closest available JDK to the 1.8.0_151 that built the release
+          distribution: zulu
+          java-version: "8.0.152"
+          cache: maven
+          cache-dependency-path: maven2/pom.xml
+      - name: Cache Ant and JUnit downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/derby-tools
+          key: derby-tools-ant-${{ env.ANT_VERSION }}-junit-3.8.2
+      - name: Install Ant and JUnit 3.8.2
+        run: |
+          mkdir -p ~/derby-tools
+          if [ ! -d ~/derby-tools/apache-ant-$ANT_VERSION ]; then
+            curl -fsSL https://archive.apache.org/dist/ant/binaries/apache-ant-$ANT_VERSION-bin.tar.gz | tar -xz -C ~/derby-tools
+          fi
+          if [ ! -f ~/derby-tools/junit-3.8.2.jar ]; then
+            curl -fsSL -o ~/derby-tools/junit-3.8.2.jar https://repo1.maven.org/maven2/junit/junit/3.8.2/junit-3.8.2.jar
+          fi
+          cp ~/derby-tools/junit-3.8.2.jar tools/java/junit.jar
+          # the runner exports ANT_HOME for its own Ant; point it at the pinned one
+          echo "ANT_HOME=$HOME/derby-tools/apache-ant-$ANT_VERSION" >> "$GITHUB_ENV"
+          echo "$HOME/derby-tools/apache-ant-$ANT_VERSION/bin" >> "$GITHUB_PATH"
+      - name: Build Derby (clobber, insane, all, buildjars)
+        run: |
+          java -version
+          ant -version
+          ant -quiet clobber
+          ant -quiet insane
+          ant -quiet $DERBY_ANT_PROPS all
+          ant -quiet $DERBY_ANT_PROPS buildjars
+          ls -l jars/insane
+          java -jar jars/insane/derbyrun.jar sysinfo
+          mkdir -p dist
+          cp jars/insane/derby.jar dist/derby-10.14.2.0.jar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: derby-jar
+          path: dist/derby-10.14.2.0.jar
+          if-no-files-found: error
+
+  test:
+    name: test ${{ matrix.leg }}
+    if: ${{ inputs.test-filter == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # junit-core's <test> list, one or more suites per leg
+          - leg: env-derbynet
+            classes: "org.apache.derbyTesting.junit.EnvTest org.apache.derbyTesting.functionTests.tests.derbynet._Suite"
+          - leg: tools-demo
+            classes: "org.apache.derbyTesting.functionTests.tests.tools._Suite org.apache.derbyTesting.functionTests.tests.demo._Suite"
+          # lang._Suite is too long for one leg: its test classes are split
+          # round-robin into four shards, each class run on its own.
+          - leg: lang-0
+            lang-shard: "0"
+          - leg: lang-1
+            lang-shard: "1"
+          - leg: lang-2
+            lang-shard: "2"
+          - leg: lang-3
+            lang-shard: "3"
+          - leg: jdbcapi
+            classes: "org.apache.derbyTesting.functionTests.tests.jdbcapi._Suite"
+          - leg: store
+            classes: "org.apache.derbyTesting.functionTests.tests.store._Suite"
+          - leg: engine-unit-encryption
+            classes: "org.apache.derbyTesting.functionTests.tests.engine._Suite org.apache.derbyTesting.unitTests.junit._Suite org.apache.derbyTesting.functionTests.suites.EncryptionSuite"
+          - leg: replication
+            classes: "org.apache.derbyTesting.functionTests.tests.replicationTests.ReplicationSuite"
+          - leg: upgrade
+            classes: "org.apache.derbyTesting.functionTests.tests.upgradeTests._Suite"
+          # the other targets junit-all depends on
+          - leg: pptesting-jdbc4-jmx-lowmem
+            targets: "junit-pptesting junit-jdbc4 junit-jmx junit-lowmem"
+          # LDAP authentication against a local LDAP server (in-memory
+          # UnboundID directory on port 389)
+          - leg: ldap
+            ldap: "true"
+            classes: "org.apache.derbyTesting.functionTests.tests.jdbcapi.LDAPAuthenticationTest org.apache.derbyTesting.functionTests.tests.jdbcapi.XAJNDITest"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          # Zulu 8u152: closest available JDK to the 1.8.0_151 that built the release
+          distribution: zulu
+          java-version: "8.0.152"
+          cache: maven
+          cache-dependency-path: maven2/pom.xml
+      - name: Cache Ant and JUnit downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/derby-tools
+          key: derby-tools-ant-${{ env.ANT_VERSION }}-junit-3.8.2
+      - name: Install Ant and JUnit 3.8.2
+        run: |
+          mkdir -p ~/derby-tools
+          if [ ! -d ~/derby-tools/apache-ant-$ANT_VERSION ]; then
+            curl -fsSL https://archive.apache.org/dist/ant/binaries/apache-ant-$ANT_VERSION-bin.tar.gz | tar -xz -C ~/derby-tools
+          fi
+          if [ ! -f ~/derby-tools/junit-3.8.2.jar ]; then
+            curl -fsSL -o ~/derby-tools/junit-3.8.2.jar https://repo1.maven.org/maven2/junit/junit/3.8.2/junit-3.8.2.jar
+          fi
+          cp ~/derby-tools/junit-3.8.2.jar tools/java/junit.jar
+          # the runner exports ANT_HOME for its own Ant; point it at the pinned one
+          echo "ANT_HOME=$HOME/derby-tools/apache-ant-$ANT_VERSION" >> "$GITHUB_ENV"
+          echo "$HOME/derby-tools/apache-ant-$ANT_VERSION/bin" >> "$GITHUB_PATH"
+      - name: Build Derby (clobber, insane, all, buildjars)
+        run: |
+          ant -quiet clobber
+          ant -quiet insane
+          ant -quiet $DERBY_ANT_PROPS all
+          ant -quiet $DERBY_ANT_PROPS buildjars
+          ls -l jars/insane
+      - name: Start LDAP server
+        if: ${{ matrix.ldap == 'true' }}
+        run: |
+          mkdir -p ~/ldap
+          curl -fsSL -o ~/ldap/unboundid-ldapsdk.jar https://repo1.maven.org/maven2/com/unboundid/unboundid-ldapsdk/6.0.11/unboundid-ldapsdk-6.0.11.jar
+          cat > ~/ldap/derby.ldif <<'EOF'
+          dn: o=derbytest
+          objectClass: top
+          objectClass: organization
+          o: derbytest
+
+          dn: ou=People,o=derbytest
+          objectClass: top
+          objectClass: organizationalUnit
+          ou: People
+
+          dn: uid=charlie,ou=People,o=derbytest
+          objectClass: top
+          objectClass: person
+          objectClass: organizationalPerson
+          objectClass: inetOrgPerson
+          uid: charlie
+          cn: Charlie
+          sn: Brown
+          userPassword: charliePwd
+
+          dn: uid=kathy,ou=People,o=derbytest
+          objectClass: top
+          objectClass: person
+          objectClass: organizationalPerson
+          objectClass: inetOrgPerson
+          uid: kathy
+          cn: Kathy
+          sn: Saunders
+          userPassword: kathyS
+          EOF
+          sudo nohup "$JAVA_HOME/bin/java" -cp ~/ldap/unboundid-ldapsdk.jar \
+            com.unboundid.ldap.listener.InMemoryDirectoryServerTool \
+            --baseDN o=derbytest --port 389 --ldifFile ~/ldap/derby.ldif \
+            > ~/ldap/server.log 2>&1 &
+          for i in $(seq 1 30); do
+            if grep -q "Listening for client connections" ~/ldap/server.log; then break; fi
+            sleep 1
+          done
+          cat ~/ldap/server.log
+      - name: Run tests
+        env:
+          LEG_CLASSES: ${{ matrix.classes }}
+          LEG_TARGETS: ${{ matrix.targets }}
+          LANG_SHARD: ${{ matrix.lang-shard }}
+          LDAP_LEG: ${{ matrix.ldap }}
+        run: |
+          extra=""
+          if [ "$LDAP_LEG" = "true" ]; then
+            extra="-DderbyTesting.ldapServer=127.0.0.1 -DderbyTesting.ldapPort=389 -DderbyTesting.dnString=derbytest -DderbyTesting.ldapUser=charlie -DderbyTesting.ldapPassword=charliePwd"
+          fi
+          classes="$LEG_CLASSES"
+          if [ -n "$LANG_SHARD" ]; then
+            classes=$(grep -E '^\s*suite\.addTest\([A-Za-z0-9_.]+\.suite\(\)\);' \
+                java/testing/org/apache/derbyTesting/functionTests/tests/lang/_Suite.java \
+              | sed -E 's/^\s*suite\.addTest\(([A-Za-z0-9_.]+)\.suite\(\)\);.*/\1/' \
+              | awk -v s="$LANG_SHARD" '{ print ((NR-1) % 4 == s) ? $0 : "" }' | grep -v '^$')
+            # classes imported into lang/_Suite.java live outside the lang package
+            resolved=""
+            for c in $classes; do
+              case "$c" in
+                *.*) ;;
+                *) imp=$(grep -E "^import [A-Za-z0-9_.]+\.$c;" java/testing/org/apache/derbyTesting/functionTests/tests/lang/_Suite.java | sed -E 's/^import (.*);.*/\1/')
+                   c=${imp:-org.apache.derbyTesting.functionTests.tests.lang.$c} ;;
+              esac
+              resolved="$resolved $c"
+            done
+            classes="$resolved"
+            echo "lang shard $LANG_SHARD classes:$classes"
+          fi
+          for t in $LEG_TARGETS; do
+            echo "=== ant $t"
+            ant $DERBY_ANT_PROPS $t
+          done
+          for c in $classes; do
+            echo "=== ant junit-single $c"
+            ant $DERBY_ANT_PROPS $extra -Dderby.junit.testclass=$c junit-single
+          done
+      - name: Test summary
+        if: ${{ always() }}
+        shell: python3 {0}
+        run: |
+          import glob, sys, xml.etree.ElementTree as ET
+          files = sorted(glob.glob("junit_*/TEST-*.xml"))
+          if not files:
+              print("No JUnit XML reports found"); sys.exit(1)
+          T = F = E = S = 0
+          bad = []
+          print("%-90s %6s %5s %5s %5s" % ("suite", "tests", "fail", "err", "skip"))
+          for f in files:
+              r = ET.parse(f).getroot()
+              t, fl, er = int(r.get("tests", 0)), int(r.get("failures", 0)), int(r.get("errors", 0))
+              sk = int(r.get("skipped", 0) or 0)
+              T += t; F += fl; E += er; S += sk
+              print("%-90s %6d %5d %5d %5d" % (r.get("name"), t, fl, er, sk))
+              for tc in r.iter("testcase"):
+                  for k in ("failure", "error"):
+                      n = tc.find(k)
+                      if n is not None:
+                          bad.append("%s %s.%s: %s" % (k.upper(), tc.get("classname"), tc.get("name"), (n.get("message") or "")[:300]))
+          for b in bad:
+              print(b)
+          print("TOTAL: %d tests run, %d passed, %d failures, %d errors, %d skipped (%d report files)" % (T, T - F - E - S, F, E, S, len(files)))
+          sys.exit(1 if (F or E) else 0)
+
+  filtered-test:
+    name: test ${{ inputs.test-filter }}
+    if: ${{ inputs.test-filter != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          # Zulu 8u152: closest available JDK to the 1.8.0_151 that built the release
+          distribution: zulu
+          java-version: "8.0.152"
+          cache: maven
+          cache-dependency-path: maven2/pom.xml
+      - name: Cache Ant and JUnit downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/derby-tools
+          key: derby-tools-ant-${{ env.ANT_VERSION }}-junit-3.8.2
+      - name: Install Ant and JUnit 3.8.2
+        run: |
+          mkdir -p ~/derby-tools
+          if [ ! -d ~/derby-tools/apache-ant-$ANT_VERSION ]; then
+            curl -fsSL https://archive.apache.org/dist/ant/binaries/apache-ant-$ANT_VERSION-bin.tar.gz | tar -xz -C ~/derby-tools
+          fi
+          if [ ! -f ~/derby-tools/junit-3.8.2.jar ]; then
+            curl -fsSL -o ~/derby-tools/junit-3.8.2.jar https://repo1.maven.org/maven2/junit/junit/3.8.2/junit-3.8.2.jar
+          fi
+          cp ~/derby-tools/junit-3.8.2.jar tools/java/junit.jar
+          # the runner exports ANT_HOME for its own Ant; point it at the pinned one
+          echo "ANT_HOME=$HOME/derby-tools/apache-ant-$ANT_VERSION" >> "$GITHUB_ENV"
+          echo "$HOME/derby-tools/apache-ant-$ANT_VERSION/bin" >> "$GITHUB_PATH"
+      - name: Build Derby (clobber, insane, all, buildjars)
+        run: |
+          ant -quiet clobber
+          ant -quiet insane
+          ant -quiet $DERBY_ANT_PROPS all
+          ant -quiet $DERBY_ANT_PROPS buildjars
+      - name: Run selected test
+        run: ant $DERBY_ANT_PROPS -Dderby.junit.testclass=${{ inputs.test-filter }} junit-single
+      - name: Test summary
+        if: ${{ always() }}
+        shell: python3 {0}
+        run: |
+          import glob, sys, xml.etree.ElementTree as ET
+          files = sorted(glob.glob("junit_*/TEST-*.xml"))
+          if not files:
+              print("No JUnit XML reports found"); sys.exit(1)
+          T = F = E = 0
+          for f in files:
+              r = ET.parse(f).getroot()
+              T += int(r.get("tests", 0)); F += int(r.get("failures", 0)); E += int(r.get("errors", 0))
+              for tc in r.iter("testcase"):
+                  for k in ("failure", "error"):
+                      n = tc.find(k)
+                      if n is not None:
+                          print("%s %s.%s: %s" % (k.upper(), tc.get("classname"), tc.get("name"), (n.get("message") or "")[:300]))
+          print("TOTAL: %d tests run, %d passed, %d failures, %d errors" % (T, T - F - E, F, E))
+          sys.exit(1 if (F or E) else 0)
